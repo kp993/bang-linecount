@@ -13,7 +13,8 @@ import kotlin.math.max
  */
 class CounterAnalyzer(
     private val cfg: EngineConfig,
-    private val onSnapshot: (Snapshot) -> Unit
+    private val onSnapshot: (Snapshot) -> Unit,
+    private val onCount: (Int) -> Unit = {}
 ) : ImageAnalysis.Analyzer {
 
     private val detector = MotionDetector()
@@ -27,6 +28,8 @@ class CounterAnalyzer(
     private var frames = 0
     private var fpsT0 = System.currentTimeMillis()
     private var fps = 0
+    private var last = Snapshot(emptyList(), 0, 0, 0)
+    private var lastCount = 0
 
     override fun analyze(image: ImageProxy) {
         try {
@@ -37,8 +40,20 @@ class CounterAnalyzer(
                 counter.reset()
                 frames = 0
                 fpsT0 = System.currentTimeMillis()
-                onSnapshot(Snapshot(emptyList(), 0, fps, 0))
+                lastCount = 0
+                last = Snapshot(emptyList(), 0, fps, 0)
+                onSnapshot(last)
                 return
+            }
+            // 手动修正即使暂停时也要生效
+            val adj = cfg.adjustRequested
+            if (adj != 0) {
+                cfg.adjustRequested = 0
+                counter.adjust(adj)
+                lastCount = counter.total
+                last = last.copy(count = counter.total)
+                onSnapshot(last)
+                onCount(counter.total)
             }
             if (!cfg.running) return
 
@@ -66,7 +81,7 @@ class CounterAnalyzer(
             val minArea = (rotated.second * rotated.third * cfg.minArea).toInt().coerceAtLeast(6)
             val boxes = detector.detect(rotated.first, rotated.second, rotated.third, cfg.threshold, minArea)
             val tracks = tracker.update(boxes)
-            counter.step(tracks, cfg.dir, cfg.linePos)
+            counter.step(tracks, cfg.dir, cfg.linePos, System.currentTimeMillis())
 
             frames++
             val now = System.currentTimeMillis()
@@ -77,7 +92,12 @@ class CounterAnalyzer(
             }
 
             val views = tracks.map { TrackView(it.id, it.box.x, it.box.y, it.box.w, it.box.h) }
-            onSnapshot(Snapshot(views, counter.total, fps, views.size))
+            last = Snapshot(views, counter.total, fps, views.size)
+            onSnapshot(last)
+            if (counter.total != lastCount) {
+                lastCount = counter.total
+                onCount(counter.total)
+            }
         } catch (_: Throwable) {
             // 单帧异常不能让分析循环中断
         } finally {

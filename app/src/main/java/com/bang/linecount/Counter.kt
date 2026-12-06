@@ -216,18 +216,36 @@ class Tracker(private val maxMissed: Int = 8, private val iouThreshold: Float = 
     }
 }
 
-/** 越线计数：同一个 ID 只计一次，避免在线上抖动反复计数 */
+/**
+ * 越线计数：同一个 ID 只计一次，避免在线上抖动反复计数。
+ *
+ * 另外做一层"重识别去重"：跟踪 ID 偶尔会断（遮挡、漏检），物体重新出现时会被
+ * 分配新 ID，于是同一个物体被数两遍。这里记住最近 1.2 秒内刚计过的位置，
+ * 如果新轨迹出现在那附近，就认为它是同一个物体，只标记不累加。
+ */
 class LineCounter {
     var total = 0
         private set
 
+    /** 最近计数的位置：cx, cy, 时间戳 */
+    private val recent = ArrayList<FloatArray>()
+
     fun reset() {
         total = 0
+        recent.clear()
     }
 
-    fun step(tracks: List<Track>, dir: Dir, pos: Float) {
+    /** 手动修正，允许减到 0 但不为负 */
+    fun adjust(delta: Int) {
+        total = (total + delta).coerceAtLeast(0)
+    }
+
+    fun step(tracks: List<Track>, dir: Dir, pos: Float, now: Long) {
+        recent.removeAll { now - it[2] > 1200f }
         for (t in tracks) {
             if (t.counted) continue
+            // 刚出现的轨迹先观察一帧，滤掉噪点
+            if (t.age < 1) continue
             val px = t.prevCx
             val py = t.prevCy
             val cx = t.box.cx
@@ -238,10 +256,12 @@ class LineCounter {
                 Dir.RIGHT -> px < pos && cx >= pos
                 Dir.LEFT -> px > pos && cx <= pos
             }
-            if (crossed) {
-                t.counted = true
-                total++
-            }
+            if (!crossed) continue
+            t.counted = true
+            val dup = recent.any { abs(it[0] - cx) < 0.06f && abs(it[1] - cy) < 0.06f }
+            if (dup) continue
+            total++
+            recent.add(floatArrayOf(cx, cy, now.toFloat()))
         }
     }
 }
@@ -254,6 +274,9 @@ class EngineConfig {
     @Volatile var minArea: Float = 0.003f
     @Volatile var running: Boolean = true
     @Volatile var resetRequested: Boolean = false
+
+    /** 手动修正：待处理的正负增量，分析线程取走后清零 */
+    @Volatile var adjustRequested: Int = 0
 }
 
 data class TrackView(val id: Int, val x: Float, val y: Float, val w: Float, val h: Float)
