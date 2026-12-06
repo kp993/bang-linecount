@@ -71,7 +71,7 @@ class CounterAnalyzer(
             frames++
             val now = System.currentTimeMillis()
             if (now - fpsT0 >= 1000) {
-                fps = (frames * 1000 / (now - fpsT0)).coerceAtLeast(0)
+                fps = (frames * 1000L / (now - fpsT0)).toInt().coerceAtLeast(0)
                 frames = 0
                 fpsT0 = now
             }
